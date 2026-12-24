@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -108,6 +109,7 @@ fun MirrorScreen(vm: ConnectionViewModel) {
         Row(
             Modifier
                 .align(Alignment.TopCenter)
+                .statusBarsPadding()
                 .padding(top = 10.dp)
                 .background(Color(0xCC1A1E24), RoundedCornerShape(50))
                 .padding(horizontal = 6.dp, vertical = 4.dp),

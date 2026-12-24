@@ -9,10 +9,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -51,6 +54,7 @@ fun WhiteboardTopBar(pageLabel: String, docName: String?, onBack: () -> Unit) {
         Modifier
             .fillMaxWidth()
             .background(BarColor)
+            .statusBarsPadding() // keep the bar below the status bar
             .padding(horizontal = 4.dp, vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -200,6 +204,7 @@ fun WhiteboardBottomBar(
         Modifier
             .fillMaxWidth()
             .background(BarColor)
+            .navigationBarsPadding() // lift controls above the system navigation bar
             .horizontalScroll(rememberScrollState())
             .padding(vertical = 4.dp),
         verticalAlignment = Alignment.CenterVertically
@@ -218,8 +223,9 @@ fun WhiteboardBottomBar(
 private fun BottomAction(label: String, icon: ImageVector, onClick: () -> Unit) {
     Column(
         Modifier
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .clickable { onClick() }
-            .padding(horizontal = 14.dp, vertical = 6.dp),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Icon(icon, contentDescription = label, tint = BarContent)

@@ -9,8 +9,10 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -104,6 +106,7 @@ fun GraphicsScreen(vm: ConnectionViewModel) {
                 .align(Alignment.TopStart)
                 .fillMaxWidth()
                 .background(Color(0xCC1A1E24))
+                .statusBarsPadding()
                 .padding(horizontal = 6.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -124,6 +127,7 @@ fun GraphicsScreen(vm: ConnectionViewModel) {
         Column(
             Modifier
                 .align(Alignment.CenterEnd)
+                .navigationBarsPadding()
                 .padding(end = 10.dp)
                 .background(Color(0xCC1A1E24), RoundedCornerShape(50))
                 .padding(vertical = 6.dp),
@@ -141,7 +145,10 @@ fun GraphicsScreen(vm: ConnectionViewModel) {
             "Move the S Pen over the pad to control ${vm.pcName}",
             color = Color.White.copy(alpha = 0.4f),
             style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp)
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 16.dp)
         )
     }
 }
