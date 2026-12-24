@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Downloaded update APKs live in the app cache (getExternalCacheDir / cacheDir). -->
+    <external-cache-path name="updates" path="updates/" />
+    <cache-path name="internal_updates" path="updates/" />
+    <!-- Whiteboard PNG exports. -->
+    <external-files-path name="exports" path="exports/" />
+</paths>

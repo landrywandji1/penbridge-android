@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Base theme; the actual Material3 colors are supplied by Compose at runtime.
+         A Material3 DayNight parent keeps the splash / system bars sensible. -->
+    <style name="Theme.PenBridge" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:windowBackground">@color/pen_background</item>
+    </style>
+</resources>
