@@ -1,0 +1,71 @@
+name: Android CI & Release
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (full history for version code)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Build debug + release (unsigned)
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug assembleRelease --stacktrace
+
+      - name: Compute version
+        id: ver
+        run: |
+          N=$(git rev-list --count HEAD)
+          echo "code=$N" >> "$GITHUB_OUTPUT"
+          echo "name=1.0.$N" >> "$GITHUB_OUTPUT"
+          echo "tag=v1.0.$N" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare release artifacts
+        id: artifacts
+        run: |
+          set -e
+          N="${{ steps.ver.outputs.code }}"
+          APK_OUT="PenBridge-1.0.$N.apk"
+          # Locate the unsigned release APK (AGP names it app-release-unsigned.apk).
+          SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n1)
+          echo "Found release APK: $SRC"
+          cp "$SRC" "$APK_OUT"
+          # version.json served at releases/latest/download/version.json for the in-app updater.
+          cat > version.json <<EOF
+          {
+            "versionCode": $N,
+            "versionName": "1.0.$N",
+            "url": "https://github.com/landrywandji1/penbridge-android/releases/download/v1.0.$N/PenBridge-1.0.$N.apk",
+            "notes": "Automated PenBridge release 1.0.$N built by CI."
+          }
+          EOF
+          echo "apk=$APK_OUT" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: PenBridge ${{ steps.ver.outputs.name }}
+          make_latest: true
+          files: |
+            ${{ steps.artifacts.outputs.apk }}
+            version.json
