@@ -23,8 +23,10 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
+      # The ubuntu-latest runner ships with the Android SDK preinstalled (ANDROID_SDK_ROOT /
+      # ANDROID_HOME set, platform-35 + build-tools available), so no setup-android step is needed.
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
 
       - name: Build debug + release (unsigned)
         run: |
