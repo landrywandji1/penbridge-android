@@ -64,11 +64,12 @@ jobs:
           echo "name=1.0.$N" >> "$GITHUB_OUTPUT"
           echo "tag=v1.0.$N" >> "$GITHUB_OUTPUT"
 
-      # Only prepare + publish a release when signed with the STABLE key. This avoids shipping a
-      # debug-signed APK whose (ephemeral) certificate would break in-place updates.
+      # Always publish an installable APK + version.json. When the stable key is present the APK is
+      # stable-signed (installs in place over prior stable builds); otherwise it's debug-signed (a
+      # fresh install, for testing before the signing secrets are configured). Either way it's signed
+      # and installable; apksigner prints which certificate was used.
       - name: Prepare release artifacts
         id: artifacts
-        if: steps.keystore.outputs.configured == 'true'
         run: |
           set -e
           N="${{ steps.ver.outputs.code }}"
@@ -98,7 +99,6 @@ jobs:
           echo "apk=$APK_OUT" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
-        if: steps.keystore.outputs.configured == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
@@ -107,10 +107,3 @@ jobs:
           files: |
             ${{ steps.artifacts.outputs.apk }}
             version.json
-
-      - name: Release not published (no stable signing key)
-        if: steps.keystore.outputs.configured != 'true'
-        run: |
-          echo "::notice::Build is green, but no release was published because the stable signing"
-          echo "::notice::secret PB_KEYSTORE_B64 is not set. Set the four PB_* repo secrets, then"
-          echo "::notice::re-run this workflow to publish a stable-signed release."

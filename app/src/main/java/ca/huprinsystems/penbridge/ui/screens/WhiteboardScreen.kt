@@ -18,6 +18,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,6 +37,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -85,7 +88,26 @@ fun WhiteboardScreen(vm: ConnectionViewModel) {
     // --- palm rejection bookkeeping ---
     var sawStylus by remember { mutableStateOf(false) }
 
+    // --- document zoom/pan (document mode only; blank board stays at 1x) ---
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    var lastTapUp by remember { mutableLongStateOf(0L) }
+
     val idGen = remember { AtomicLong(1L) }
+
+    // Maps page-normalized (0..1) ↔ screen pixels, taking the current zoom/pan into account. For a
+    // blank board (scale 1, offset 0) this is exactly the fitted page rect, so behaviour is unchanged.
+    fun effRect(w: Float, h: Float): Rect {
+        val base = pageRect(w, h, pageImage?.width?.toFloat(), pageImage?.height?.toFloat())
+        val left = offset.x + scale * base.left
+        val top = offset.y + scale * base.top
+        return Rect(left, top, left + scale * base.width, top + scale * base.height)
+    }
+
+    fun resetZoom() {
+        scale = 1f
+        offset = Offset.Zero
+    }
 
     fun ensurePages(n: Int) {
         pages.clear(); redoStacks.clear()
@@ -109,6 +131,7 @@ fun WhiteboardScreen(vm: ConnectionViewModel) {
                     ensurePages(loaded.pageCount)
                     currentPage = 0
                     sentPages.clear()
+                    resetZoom()
                     vm.docOpen(loaded.name, loaded.pageCount) // doc_open before any doc_page
                     tick++
                 } else {
@@ -123,6 +146,7 @@ fun WhiteboardScreen(vm: ConnectionViewModel) {
         pageBitmap = null; pageImage = null
         sentPages.clear()
         ensurePages(1); currentPage = 0
+        resetZoom()
         vm.docClose()
         tick++
     }
@@ -146,6 +170,7 @@ fun WhiteboardScreen(vm: ConnectionViewModel) {
     fun goToPage(p: Int) {
         if (p < 0 || p >= pages.size) return
         currentPage = p
+        resetZoom() // start each page fit-to-screen
         vm.switchPage(p)
         tick++
     }
@@ -222,11 +247,11 @@ fun WhiteboardScreen(vm: ConnectionViewModel) {
                     drawRect(Color.White) // blank board
                 } else {
                     drawRect(Color(0xFF2A2F37)) // letterbox behind the page
-                    val r = pageRect(size.width, size.height, img.width.toFloat(), img.height.toFloat())
+                    val r = effRect(size.width, size.height) // zoom/pan aware
                     drawImage(
                         image = img,
                         dstOffset = IntOffset(r.left.toInt(), r.top.toInt()),
-                        dstSize = IntSize(r.width.toInt(), r.height.toInt())
+                        dstSize = IntSize(r.width.toInt().coerceAtLeast(1), r.height.toInt().coerceAtLeast(1))
                     )
                 }
             }
@@ -236,34 +261,109 @@ fun WhiteboardScreen(vm: ConnectionViewModel) {
                 Modifier
                     .fillMaxSize()
                     .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
-                    .pointerInput(tool, colorArgb, widthDp, currentPage, doc, sizePx) {
+                    // Transform layer: two-finger pinch-zoom / pan on an open document, plus
+                    // double-tap-to-reset. TOUCH only — the stylus is never consumed here, so the
+                    // S Pen still draws. Inactive on a blank board (doc == null).
+                    .pointerInput(doc, sizePx) {
+                        if (doc == null) return@pointerInput
                         awaitEachGesture {
-                            val rect = pageRect(
-                                size.width.toFloat(), size.height.toFloat(),
-                                pageImage?.width?.toFloat(), pageImage?.height?.toFloat()
-                            )
-                            fun norm(pos: Offset): Offset = Offset(
-                                ((pos.x - rect.left) / rect.width).coerceIn(0f, 1f),
-                                ((pos.y - rect.top) / rect.height).coerceIn(0f, 1f)
-                            )
-
-                            val down = awaitFirstDown(requireUnconsumed = false)
-                            if (down.type == PointerType.Stylus) sawStylus = true
-
-                            // Palm rejection: once a stylus has been used, drop stray finger input.
-                            if (vm.prefs.palmRejection && down.type == PointerType.Touch && sawStylus) {
+                            val first = awaitFirstDown(requireUnconsumed = false)
+                            if (first.type != PointerType.Touch) {
+                                // S Pen (or other): ignore here, drain so we don't busy-loop.
+                                do { val e = awaitPointerEvent() } while (e.changes.any { it.pressed })
                                 return@awaitEachGesture
                             }
+                            val slop = 8f * density
+                            val startMs = System.currentTimeMillis()
+                            var prevCentroid = first.position
+                            var prevSpread = 0f
+                            var maxPointers = 1
+                            var moved = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val touches = event.changes.filter { it.type == PointerType.Touch && it.pressed }
+                                if (touches.isEmpty()) {
+                                    // Ended: a quick, still, single-finger tap pair resets the zoom.
+                                    val dur = System.currentTimeMillis() - startMs
+                                    if (maxPointers == 1 && !moved && dur < 250) {
+                                        val now = System.currentTimeMillis()
+                                        if (now - lastTapUp < 300) { resetZoom(); tick++; lastTapUp = 0 }
+                                        else lastTapUp = now
+                                    }
+                                    break
+                                }
+                                maxPointers = maxOf(maxPointers, touches.size)
+                                val centroid = centroidOf(touches.map { it.position })
+                                val spread = if (touches.size >= 2) spreadOf(touches.map { it.position }, centroid) else 0f
+                                if ((centroid - prevCentroid).getDistance() > slop) moved = true
+                                val zoom = if (touches.size >= 2 && prevSpread > 0f) spread / prevSpread else 1f
+                                if (moved || touches.size >= 2) {
+                                    val base = pageRect(
+                                        size.width.toFloat(), size.height.toFloat(),
+                                        pageImage?.width?.toFloat(), pageImage?.height?.toFloat()
+                                    )
+                                    val newScale = (scale * zoom).coerceIn(1f, 5f)
+                                    // Keep the page point under the fingers' centroid fixed (pan + zoom).
+                                    val bx = (prevCentroid.x - offset.x) / scale
+                                    val by = (prevCentroid.y - offset.y) / scale
+                                    val raw = Offset(centroid.x - newScale * bx, centroid.y - newScale * by)
+                                    scale = newScale
+                                    offset = clampPan(raw, newScale, base, size.width.toFloat(), size.height.toFloat())
+                                    touches.forEach { it.consume() }
+                                    tick++
+                                }
+                                prevCentroid = centroid
+                                prevSpread = spread
+                            }
+                        }
+                    }
+                    // Ink layer: the S Pen always draws (even if a palm is already resting). A finger
+                    // draws only on a blank board — on a document, fingers are reserved for zoom/pan.
+                    .pointerInput(tool, colorArgb, widthDp, currentPage, doc, sizePx) {
+                        awaitEachGesture {
+                            // Normalize screen → page coords through the live zoom/pan transform, so
+                            // strokes (and the streamed "pts") stay page-normalized at any zoom.
+                            fun norm(pos: Offset): Offset {
+                                val r = effRect(size.width.toFloat(), size.height.toFloat())
+                                return Offset(
+                                    ((pos.x - r.left) / r.width).coerceIn(0f, 1f),
+                                    ((pos.y - r.top) / r.height).coerceIn(0f, 1f)
+                                )
+                            }
+                            val docMode = doc != null
+                            fun eligible(c: PointerInputChange): Boolean =
+                                if (docMode) c.type == PointerType.Stylus
+                                else !(vm.prefs.palmRejection && c.type == PointerType.Touch && sawStylus)
 
-                            val startN = norm(down.position)
+                            val firstDown = awaitFirstDown(requireUnconsumed = false)
+                            if (firstDown.type == PointerType.Stylus) sawStylus = true
+
+                            // Pick the pointer to draw with; if the first down isn't eligible (e.g. a
+                            // palm, or a finger on a document), keep watching the gesture for a stylus.
+                            var drawId: PointerId? = if (eligible(firstDown)) firstDown.id else null
+                            var startChange: PointerInputChange? = if (drawId != null) firstDown else null
+                            if (drawId == null) {
+                                while (true) {
+                                    val e = awaitPointerEvent()
+                                    val stylus = e.changes.firstOrNull { it.type == PointerType.Stylus && it.pressed }
+                                    if (stylus != null) {
+                                        sawStylus = true; drawId = stylus.id; startChange = stylus; break
+                                    }
+                                    if (e.changes.none { it.pressed }) return@awaitEachGesture
+                                }
+                            }
+                            val id0 = drawId!!
+                            val start = startChange!!
+                            val startN = norm(start.position)
+
                             if (tool == Tool.LASER) {
-                                laserPos = down.position
+                                laserPos = start.position
                                 vm.laser(startN.x, startN.y)
-                                down.consume()
+                                start.consume()
                                 var active = true
                                 while (active) {
                                     val e = awaitPointerEvent()
-                                    val ch = e.changes.firstOrNull { it.id == down.id }
+                                    val ch = e.changes.firstOrNull { it.id == id0 }
                                     if (ch == null || !ch.pressed) active = false else {
                                         laserPos = ch.position
                                         val n = norm(ch.position)
@@ -276,17 +376,17 @@ fun WhiteboardScreen(vm: ConnectionViewModel) {
                             } else {
                                 val id = idGen.getAndIncrement()
                                 val stroke = StrokeData(id, tool, colorArgb, widthDp)
-                                stroke.add(startN, down.pressure.coerceIn(0f, 1f))
+                                stroke.add(startN, start.pressure.coerceIn(0f, 1f))
                                 pages[currentPage].add(stroke)
                                 redoStacks[currentPage].clear()
                                 vm.strokeStart(id, tool.wire ?: "pen", hexColor(colorArgb), currentPage)
-                                vm.strokePoint(startN.x, startN.y, down.pressure.coerceIn(0f, 1f))
+                                vm.strokePoint(startN.x, startN.y, start.pressure.coerceIn(0f, 1f))
                                 tick++
-                                down.consume()
+                                start.consume()
                                 var active = true
                                 while (active) {
                                     val e = awaitPointerEvent()
-                                    val ch = e.changes.firstOrNull { it.id == down.id }
+                                    val ch = e.changes.firstOrNull { it.id == id0 }
                                     if (ch == null || !ch.pressed) active = false else {
                                         val n = norm(ch.position)
                                         val pr = ch.pressure.coerceIn(0f, 1f)
@@ -302,10 +402,7 @@ fun WhiteboardScreen(vm: ConnectionViewModel) {
                     }
             ) {
                 @Suppress("UNUSED_EXPRESSION") tick // read to invalidate on each new point
-                val rect = pageRect(
-                    size.width, size.height,
-                    pageImage?.width?.toFloat(), pageImage?.height?.toFloat()
-                )
+                val rect = effRect(size.width, size.height) // zoom/pan aware
                 drawStrokes(pages.getOrNull(currentPage) ?: emptyList(), rect, density)
                 laserPos?.let { drawLaser(it) }
             }
@@ -341,6 +438,39 @@ fun WhiteboardScreen(vm: ConnectionViewModel) {
             onBlankBoard = ::closeDocument
         )
     }
+}
+
+/** Centroid (average position) of a set of pointer positions. */
+private fun centroidOf(points: List<Offset>): Offset {
+    if (points.isEmpty()) return Offset.Zero
+    var sx = 0f; var sy = 0f
+    for (p in points) { sx += p.x; sy += p.y }
+    return Offset(sx / points.size, sy / points.size)
+}
+
+/** Average distance of a set of positions from [center] — a stable pinch "spread" measure. */
+private fun spreadOf(points: List<Offset>, center: Offset): Float {
+    if (points.isEmpty()) return 0f
+    var sum = 0f
+    for (p in points) sum += (p - center).getDistance()
+    return sum / points.size
+}
+
+/**
+ * Clamps the pan [offset] so a zoomed page can never be dragged fully off-screen — at least ~15%
+ * of the page stays visible on each axis. [base] is the fitted (1x) page rect.
+ */
+private fun clampPan(offset: Offset, scale: Float, base: Rect, viewW: Float, viewH: Float): Offset {
+    val effW = scale * base.width
+    val effH = scale * base.height
+    if (effW <= 0f || effH <= 0f) return offset
+    val effLeft = offset.x + scale * base.left
+    val effTop = offset.y + scale * base.top
+    val minVisX = 0.15f * effW
+    val minVisY = 0.15f * effH
+    val clampedLeft = effLeft.coerceIn(minVisX - effW, viewW - minVisX)
+    val clampedTop = effTop.coerceIn(minVisY - effH, viewH - minVisY)
+    return Offset(clampedLeft - scale * base.left, clampedTop - scale * base.top)
 }
 
 /** Computes the on-screen rectangle the page/board occupies (fit-inside, centered). */

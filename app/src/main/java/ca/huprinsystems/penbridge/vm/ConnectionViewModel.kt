@@ -12,9 +12,12 @@ import ca.huprinsystems.penbridge.net.VideoClient
 import ca.huprinsystems.penbridge.prefs.AppPrefs
 import ca.huprinsystems.penbridge.ui.Screen
 import ca.huprinsystems.penbridge.update.Updater
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 /**
@@ -42,15 +45,96 @@ class ConnectionViewModel(app: Application) : AndroidViewModel(app) {
     private val _screen = MutableStateFlow<Screen>(Screen.Connect)
     val screen: StateFlow<Screen> = _screen.asStateFlow()
 
+    /** True while an automatic reconnect loop is running (drives the "Reconnecting…" banner). */
+    private val _reconnecting = MutableStateFlow(false)
+    val reconnecting: StateFlow<Boolean> = _reconnecting.asStateFlow()
+
+    // Set when the user deliberately disconnects, so a deliberate close never triggers auto-reconnect.
+    private var manualDisconnect = false
+    private var reconnectJob: Job? = null
+
     init {
-        // If the link drops while the user is in a mode, fall back to the Connect screen.
+        // React to connection state. On an unexpected drop while in a mode, either start the
+        // auto-reconnect loop (if enabled) or fall back to the Connect screen.
         viewModelScope.launch {
             connectionState.collect { s ->
-                if (s is ConnectionState.Disconnected || s is ConnectionState.Failed) {
-                    video.stop()
-                    if (_screen.value != Screen.Connect) _screen.value = Screen.Connect
+                when (s) {
+                    is ConnectionState.Connected -> _reconnecting.value = false
+                    is ConnectionState.Failed -> {
+                        if (_reconnecting.value) return@collect // a reconnect loop is already handling it
+                        video.stop()
+                        if (canAutoReconnect()) startReconnectLoop()
+                        else if (_screen.value != Screen.Connect) _screen.value = Screen.Connect
+                    }
+                    else -> { /* Disconnected / Connecting: nothing to do here */ }
                 }
             }
+        }
+    }
+
+    private fun canAutoReconnect(): Boolean =
+        !manualDisconnect &&
+            prefs.reconnectAutomatically &&
+            prefs.lastAddress.isNotBlank() &&
+            prefs.lastCode.isNotBlank() &&
+            _screen.value != Screen.Connect
+
+    /**
+     * Retries connecting to the last PC with exponential backoff (2s → 10s cap) until it succeeds
+     * or the user cancels. Runs entirely on coroutines (no busy loop). On success it restores the
+     * mode the user was in, re-opening the mirror video channel when needed.
+     */
+    private fun startReconnectLoop() {
+        if (reconnectJob?.isActive == true) return
+        _reconnecting.value = true
+        val restoreScreen = _screen.value
+        reconnectJob = viewModelScope.launch {
+            var delayMs = 2000L
+            while (isActive && _reconnecting.value) {
+                val ok = client.connect(
+                    prefs.lastAddress, Protocol.DEFAULT_PORT, prefs.lastCode, deviceModel
+                )
+                if (ok) {
+                    val st = connectionState.value
+                    if (st is ConnectionState.Connected) prefs.lastPcName = st.pcName
+                    restoreMode(restoreScreen)
+                    _reconnecting.value = false
+                    break
+                }
+                delay(delayMs)
+                delayMs = (delayMs * 2).coerceAtMost(10000L)
+            }
+        }
+    }
+
+    /** Re-announce the active mode to the PC after a reconnect (and re-open mirror video). */
+    private fun restoreMode(target: Screen) {
+        when (target) {
+            Screen.Whiteboard -> client.send(Protocol.mode("whiteboard"))
+            Screen.Graphics -> client.send(Protocol.mode("graphics"))
+            Screen.Mirror -> {
+                client.send(Protocol.mode("mirror"))
+                if (prefs.lastAddress.isNotBlank()) video.start(prefs.lastAddress)
+            }
+            else -> { /* Home / Settings need no mode frame */ }
+        }
+    }
+
+    /** Stops any reconnect loop and tears the connection down (user-initiated). */
+    fun stopReconnecting() {
+        manualDisconnect = true
+        _reconnecting.value = false
+        reconnectJob?.cancel()
+        reconnectJob = null
+        video.stop()
+        client.disconnect()
+        _screen.value = Screen.Connect
+    }
+
+    /** Called when the app returns to the foreground: reconnect if the socket died while away. */
+    fun onAppResume() {
+        if (!client.isConnected && !_reconnecting.value && canAutoReconnect()) {
+            startReconnectLoop()
         }
     }
 
@@ -78,6 +162,7 @@ class ConnectionViewModel(app: Application) : AndroidViewModel(app) {
     fun connect(address: String, code: String) {
         val host = address.trim()
         val cleanCode = code.trim()
+        manualDisconnect = false // a fresh user-initiated connect re-enables auto-reconnect
         viewModelScope.launch {
             val ok = client.connect(host, Protocol.DEFAULT_PORT, cleanCode, deviceModel)
             if (ok) {
@@ -91,6 +176,10 @@ class ConnectionViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun disconnect() {
+        manualDisconnect = true
+        _reconnecting.value = false
+        reconnectJob?.cancel()
+        reconnectJob = null
         video.stop()
         client.disconnect()
         _screen.value = Screen.Connect
