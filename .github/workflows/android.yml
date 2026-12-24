@@ -47,10 +47,19 @@ jobs:
           set -e
           N="${{ steps.ver.outputs.code }}"
           APK_OUT="PenBridge-1.0.$N.apk"
-          # Locate the unsigned release APK (AGP names it app-release-unsigned.apk).
-          SRC=$(find app/build/outputs/apk/release -name "*.apk" | head -n1)
-          echo "Found release APK: $SRC"
+          # Use the SIGNED release APK (app-release.apk). Reject the unsigned variant outright.
+          SRC="app/build/outputs/apk/release/app-release.apk"
+          if [ ! -f "$SRC" ]; then
+            echo "Expected signed APK not found at $SRC; contents:"
+            ls -l app/build/outputs/apk/release || true
+            exit 1
+          fi
+          echo "Found signed release APK: $SRC"
           cp "$SRC" "$APK_OUT"
+          # Fail the job unless the APK verifies as signed.
+          APKSIGNER=$(ls "$ANDROID_SDK_ROOT"/build-tools/*/apksigner | sort -V | tail -n1)
+          echo "Using apksigner: $APKSIGNER"
+          "$APKSIGNER" verify --print-certs "$APK_OUT"
           # version.json served at releases/latest/download/version.json for the in-app updater.
           cat > version.json <<EOF
           {

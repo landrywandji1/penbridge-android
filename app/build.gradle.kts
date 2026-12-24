@@ -27,10 +27,13 @@ android {
 
     buildTypes {
         release {
-            // Release is unsigned here (fine for CI / sideload testing). No keystore is
-            // referenced so the build never fails looking for signing material.
+            // Sign the release with the DEBUG keystore. AGP auto-generates ~/.android/debug.keystore
+            // (locally and in CI), so the output app-release.apk is properly signed and installs on
+            // real devices — with no secret keystore to manage. Swap in a dedicated release keystore
+            // when the app is ready for store/production distribution.
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = signingConfigs.getByName("debug")
         }
     }
 
