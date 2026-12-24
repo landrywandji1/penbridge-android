@@ -28,7 +28,30 @@ jobs:
       - name: Accept Android SDK licenses
         run: yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
 
-      - name: Build debug + release (unsigned)
+      # Decode the stable release keystore from a repo secret (never committed). When the secret is
+      # absent, the release build falls back to the debug key so CI still compiles and stays green,
+      # but no release is published (see the gated steps below) — only a stable-signed build should
+      # ship, because its certificate is constant across releases and lets updates install in place.
+      - name: Configure release keystore (if secret present)
+        id: keystore
+        env:
+          PB_KEYSTORE_B64: ${{ secrets.PB_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$PB_KEYSTORE_B64" ]; then
+            printf '%s' "$PB_KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/penbridge-release.jks"
+            echo "PB_KEYSTORE_FILE=$RUNNER_TEMP/penbridge-release.jks" >> "$GITHUB_ENV"
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+            echo "Stable release keystore configured."
+          else
+            echo "No PB_KEYSTORE_B64 secret set; release will use the debug key and will NOT be published."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Build debug + release
+        env:
+          PB_KEYSTORE_PASSWORD: ${{ secrets.PB_KEYSTORE_PASSWORD }}
+          PB_KEY_ALIAS: ${{ secrets.PB_KEY_ALIAS }}
+          PB_KEY_PASSWORD: ${{ secrets.PB_KEY_PASSWORD }}
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug assembleRelease --stacktrace
@@ -41,8 +64,11 @@ jobs:
           echo "name=1.0.$N" >> "$GITHUB_OUTPUT"
           echo "tag=v1.0.$N" >> "$GITHUB_OUTPUT"
 
+      # Only prepare + publish a release when signed with the STABLE key. This avoids shipping a
+      # debug-signed APK whose (ephemeral) certificate would break in-place updates.
       - name: Prepare release artifacts
         id: artifacts
+        if: steps.keystore.outputs.configured == 'true'
         run: |
           set -e
           N="${{ steps.ver.outputs.code }}"
@@ -56,7 +82,7 @@ jobs:
           fi
           echo "Found signed release APK: $SRC"
           cp "$SRC" "$APK_OUT"
-          # Fail the job unless the APK verifies as signed.
+          # Fail the job unless the APK verifies as signed; print the signer cert for confirmation.
           APKSIGNER=$(ls "$ANDROID_SDK_ROOT"/build-tools/*/apksigner | sort -V | tail -n1)
           echo "Using apksigner: $APKSIGNER"
           "$APKSIGNER" verify --print-certs "$APK_OUT"
@@ -72,6 +98,7 @@ jobs:
           echo "apk=$APK_OUT" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
+        if: steps.keystore.outputs.configured == 'true'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
@@ -80,3 +107,10 @@ jobs:
           files: |
             ${{ steps.artifacts.outputs.apk }}
             version.json
+
+      - name: Release not published (no stable signing key)
+        if: steps.keystore.outputs.configured != 'true'
+        run: |
+          echo "::notice::Build is green, but no release was published because the stable signing"
+          echo "::notice::secret PB_KEYSTORE_B64 is not set. Set the four PB_* repo secrets, then"
+          echo "::notice::re-run this workflow to publish a stable-signed release."

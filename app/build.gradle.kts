@@ -13,6 +13,21 @@ val buildNumber: Int = try {
     p.inputStream.bufferedReader().readText().trim().toInt()
 } catch (e: Exception) { 1 }
 
+// Stable release signing. CI supplies these from GitHub Actions SECRETS (never committed): the
+// keystore is decoded to PB_KEYSTORE_FILE and the passwords/alias come from env. When they are
+// absent (e.g. a local developer build, or before the secrets are configured) the release falls
+// back to the debug key so the build never breaks — but only a secret-signed build has a stable
+// certificate that lets the in-app updater install over previous versions.
+val pbKeystoreFile: String? = System.getenv("PB_KEYSTORE_FILE")
+val pbKeystorePassword: String? = System.getenv("PB_KEYSTORE_PASSWORD")
+val pbKeyAlias: String? = System.getenv("PB_KEY_ALIAS")
+val pbKeyPassword: String? = System.getenv("PB_KEY_PASSWORD")
+val hasReleaseSigning: Boolean = !pbKeystoreFile.isNullOrBlank() &&
+    file(pbKeystoreFile).exists() &&
+    !pbKeystorePassword.isNullOrBlank() &&
+    !pbKeyAlias.isNullOrBlank() &&
+    !pbKeyPassword.isNullOrBlank()
+
 android {
     namespace = "ca.huprinsystems.penbridge"
     compileSdk = 35
@@ -25,15 +40,28 @@ android {
         versionName = "1.0.$buildNumber"
     }
 
+    signingConfigs {
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(pbKeystoreFile!!)
+                storePassword = pbKeystorePassword
+                keyAlias = pbKeyAlias
+                keyPassword = pbKeyPassword
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // Sign the release with the DEBUG keystore. AGP auto-generates ~/.android/debug.keystore
-            // (locally and in CI), so the output app-release.apk is properly signed and installs on
-            // real devices — with no secret keystore to manage. Swap in a dedicated release keystore
-            // when the app is ready for store/production distribution.
             isMinifyEnabled = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("debug")
+            // Prefer the stable release key (from CI secrets); fall back to the debug key so the
+            // build still produces a signed, installable APK when no release key is configured.
+            signingConfig = if (hasReleaseSigning) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
         }
     }
 
